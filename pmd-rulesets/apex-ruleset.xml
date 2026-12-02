@@ -1,0 +1,238 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ruleset name="Salesforce Apex Production Ruleset"
+         xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+
+    <description>
+        PMD 7 ruleset for Salesforce Apex classes and triggers.
+        Version: 1.1
+        Decision register: Key_Design_Decisions.xlsx (every [KDD-nn] tag below has one row there).
+        Rule for editors: change a rule here and its row in the register in the same commit.
+
+        Priority guide (1 = most serious, 5 = least):
+          1-2 = fix before merge (security, governor limits, banned patterns)
+          3   = default, fix when touching the file
+          4-5 = style and readability, informational
+    </description>
+
+    <!-- NOTE: XML comments must not contain two consecutive hyphens. -->
+
+    <!-- =================================================================== -->
+    <!-- 1. SECURITY (Enforce all built-in security checks)                  -->
+    <!-- =================================================================== -->
+    <!-- [KDD-01] Whole category included. -->
+    <rule ref="category/apex/security.xml">
+        <!-- [KDD-02] Excluded here only so they can be re-declared with a higher priority in section 8 -->
+        <exclude name="ApexSOQLInjection" />
+        <exclude name="ApexCRUDViolation" />
+    </rule>
+
+    <!-- =================================================================== -->
+    <!-- 2. PERFORMANCE (Governor limit & CPU/heap protection)               -->
+    <!-- =================================================================== -->
+    <!-- [KDD-03] Whole category included. -->
+    <rule ref="category/apex/performance.xml">
+        <!-- [KDD-04] Excluded so DebugsShouldUseLoggingLevel handles debug logs instead of banning all System.debug().
+             Trade-off: debug calls still cost CPU even when the level is filtered. -->
+        <exclude name="AvoidDebugStatements" />
+        <!-- [KDD-02] Excluded here only so it can be re-declared with a higher priority in section 8 -->
+        <exclude name="OperationWithLimitsInLoop" />
+    </rule>
+
+    <!-- =================================================================== -->
+    <!-- 3. ERROR PRONE (Prevent runtime & trigger bugs)                     -->
+    <!-- =================================================================== -->
+    <!-- [KDD-05] Whole category included. AvoidDirectAccessTriggerMap is ENABLED: it flags direct
+         indexing such as Trigger.new[0], which breaks bulk operations. It is not related to dynamic field maps. -->
+    <rule ref="category/apex/errorprone.xml" />
+
+    <!-- =================================================================== -->
+    <!-- 4. BEST PRACTICES (Testing, assertions, & maintainability)          -->
+    <!-- =================================================================== -->
+    <!-- [KDD-06] Whole category included. -->
+    <rule ref="category/apex/bestpractices.xml">
+        <!-- [KDD-07] Excluded here only so it can be re-declared at priority 4 in section 8.
+             Assertion messages make test failures easier to diagnose, so the rule stays active. -->
+        <exclude name="ApexAssertionsShouldIncludeMessage" />
+    </rule>
+
+    <!-- =================================================================== -->
+    <!-- 5. DESIGN (Tuned thresholds for real-world Salesforce classes)      -->
+    <!-- =================================================================== -->
+    <!-- [KDD-08] Whole category included, minus the exclusions below. -->
+    <rule ref="category/apex/design.xml">
+        <!-- [KDD-09] Excluded: duplicates CyclomaticComplexity, which is tuned below -->
+        <exclude name="StdCyclomaticComplexity" />
+        <!-- [KDD-10] Excluded: overlaps NcssCount, which is tuned below -->
+        <exclude name="ExcessiveClassLength" />
+        <!-- [KDD-11] Excluded: replaced by NcssCount -->
+        <exclude name="NcssConstructorCount" />
+        <exclude name="NcssMethodCount" />
+        <exclude name="NcssTypeCount" />
+        <!-- [KDD-12] Excluded: false positives for methods called from Flow, LWC, Visualforce or invocable actions.
+             Revisit once PMD_APEX_ROOT_DIRECTORY is configured and tested. -->
+        <exclude name="UnusedMethod" />
+
+        <!-- [KDD-02] Excluded here ONLY because each one is re-declared with tuned values below.
+             This avoids relying on override order between the category and the single-rule entries. -->
+        <exclude name="CyclomaticComplexity" />
+        <exclude name="CognitiveComplexity" />
+        <exclude name="ExcessiveParameterList" />
+        <exclude name="ExcessivePublicCount" />
+        <exclude name="TooManyFields" />
+        <exclude name="AvoidDeeplyNestedIfStmts" />
+        <exclude name="NcssCount" />
+    </rule>
+
+    <!-- Tuned Design Thresholds -->
+
+    <!-- [KDD-13] Branching complexity per method/class. Lower methodReportLevel to get stricter. -->
+    <rule ref="category/apex/design.xml/CyclomaticComplexity">
+        <properties>
+            <property name="classReportLevel" value="40" />
+            <property name="methodReportLevel" value="12" />
+        </properties>
+    </rule>
+
+    <!-- [KDD-14] Readability-weighted complexity (nesting counts more than flat branches) -->
+    <rule ref="category/apex/design.xml/CognitiveComplexity">
+        <properties>
+            <property name="classReportLevel" value="50" />
+            <property name="methodReportLevel" value="15" />
+        </properties>
+    </rule>
+
+    <!-- [KDD-15] Flags methods with 5 or more parameters -->
+    <rule ref="category/apex/design.xml/ExcessiveParameterList">
+        <properties>
+            <property name="minimum" value="5" />
+        </properties>
+    </rule>
+
+    <!-- [KDD-16] Flags classes with 25 or more public methods and attributes -->
+    <rule ref="category/apex/design.xml/ExcessivePublicCount">
+        <properties>
+            <property name="minimum" value="25" />
+        </properties>
+    </rule>
+
+    <!-- [KDD-17] Flags classes with more than 20 fields -->
+    <rule ref="category/apex/design.xml/TooManyFields">
+        <properties>
+            <property name="maxfields" value="20" />
+        </properties>
+    </rule>
+
+    <!-- [KDD-18] Flags if/else nesting deeper than 4 levels -->
+    <rule ref="category/apex/design.xml/AvoidDeeplyNestedIfStmts">
+        <properties>
+            <property name="problemDepth" value="4" />
+        </properties>
+    </rule>
+
+    <!-- [KDD-19] Non-commenting source statements: replaces the older Ncss constructor/method/type rules -->
+    <rule ref="category/apex/design.xml/NcssCount">
+        <properties>
+            <property name="methodReportLevel" value="60" />
+            <property name="classReportLevel" value="600" />
+        </properties>
+    </rule>
+
+    <!-- =================================================================== -->
+    <!-- 6. CODE STYLE (Consistent formatting & naming conventions)          -->
+    <!-- =================================================================== -->
+    <!-- [KDD-20] Whole category included. -->
+    <rule ref="category/apex/codestyle.xml">
+        <!-- [KDD-21] Excluded here only so it can be re-declared at priority 4 in section 8.
+             One declaration per line keeps types and initialization clear and PR diffs focused. -->
+        <exclude name="OneDeclarationPerLine" />
+        <!-- [KDD-22] Excluded here only so it can be re-declared at priority 4 in section 8.
+             Fields at the start of the class keep structure predictable. -->
+        <exclude name="FieldDeclarationsShouldBeAtStart" />
+        <!-- [KDD-23] AnnotationsNamingConventions is deliberately NOT excluded: the team standard is @IsTest
+             (Apex is case-insensitive, so this is consistency only, not behaviour). -->
+    </rule>
+
+    <!-- =================================================================== -->
+    <!-- 7. DOCUMENTATION                                                    -->
+    <!-- =================================================================== -->
+    <!-- [KDD-24] Intentionally not included. In PMD 7 this category contains only ApexDoc, and requiring
+         ApexDoc on every class/method creates high noise in existing orgs.
+         To enforce ApexDoc, uncomment the line below. -->
+    <!-- <rule ref="category/apex/documentation.xml/ApexDoc" /> -->
+
+    <!-- =================================================================== -->
+    <!-- 8. PRIORITY OVERRIDES                                               -->
+    <!-- =================================================================== -->
+    <!-- Lets you filter or fail on the serious findings first (for example, priority 1-2 only). -->
+
+    <!-- [KDD-25] Governor limit breach: SOQL/DML/callouts inside loops -->
+    <rule ref="category/apex/performance.xml/OperationWithLimitsInLoop">
+        <priority>1</priority>
+    </rule>
+
+    <!-- [KDD-26] User input concatenated into dynamic SOQL -->
+    <rule ref="category/apex/security.xml/ApexSOQLInjection">
+        <priority>1</priority>
+    </rule>
+
+    <!-- [KDD-27] SOQL/DML without CRUD/FLS checks (noisy on legacy code, so priority 2 instead of 1) -->
+    <rule ref="category/apex/security.xml/ApexCRUDViolation">
+        <priority>2</priority>
+    </rule>
+
+    <!-- [KDD-07] Re-enabled at low severity -->
+    <rule ref="category/apex/bestpractices.xml/ApexAssertionsShouldIncludeMessage">
+        <priority>4</priority>
+    </rule>
+
+    <!-- [KDD-21] Re-enabled at low severity -->
+    <rule ref="category/apex/codestyle.xml/OneDeclarationPerLine">
+        <priority>4</priority>
+    </rule>
+
+    <!-- [KDD-22] Re-enabled at low severity -->
+    <rule ref="category/apex/codestyle.xml/FieldDeclarationsShouldBeAtStart">
+        <priority>4</priority>
+    </rule>
+
+    <!-- =================================================================== -->
+    <!-- 9. CUSTOM RULES (XPath, PMD 7 Apex AST)                             -->
+    <!-- =================================================================== -->
+    <!-- Validate any change to these XPath expressions in `pmd designer` before relying on them. -->
+
+    <!-- [KDD-28] Bans @future. Use Queueable with a Finalizer instead. -->
+    <rule name="NoFutureMethods" language="apex"
+          message="Do not use @future. Use Queueable with a Finalizer."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Disallow @future methods.</description>
+        <priority>2</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //Method/ModifierNode/Annotation[lower-case(@Name) = 'future']
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-29] Every class implementing Queueable must call System.attachFinalizer.
+         Known limits: abstract Queueable base classes are flagged falsely (use
+         @SuppressWarnings('PMD.QueueableRequiresFinalizer')), and inner classes are also checked. -->
+    <rule name="QueueableRequiresFinalizer" language="apex"
+          message="Queueable class must call System.attachFinalizer."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Every class implementing Queueable must attach a Finalizer.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //UserClass[@InterfaceNames[lower-case(.) = ('queueable', 'system.queueable')]]
+                        [not(.//MethodCallExpression[lower-case(@MethodName) = 'attachfinalizer'])]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+</ruleset>

@@ -1,0 +1,251 @@
+# ==============================================================================
+# Salesforce Code Analyzer v5 Pipeline
+#
+# PURPOSE:
+#   Runs offline static code and metadata analysis using root `code-analyzer.yml`
+#   and `./pmd-rulesets/*.xml` without requiring a Salesforce org connection.
+#
+# FLOW:
+#   1. Pull Request (develop/sit/uat/main) -> Scans only changed files in force-app/.
+#      Posts/updates a sticky PR summary comment and BLOCKS merge if any
+#      Critical (Severity 1) or High (Severity 2) violations are found.
+#   2. Push to main / Manual Dispatch -> Runs a non-blocking full-org audit
+#      and uploads SARIF + HTML reports for team review.
+# ==============================================================================
+
+name: Salesforce Code Analyzer
+
+on:
+  pull_request:
+    # Run on PRs targeting all four environment branches.
+    # DECISION: Intentionally omit `paths:` on pull_request so that if GitHub Branch
+    # Protection marks this job as a required check, PRs touching only docs/configs
+    # still run and pass immediately instead of hanging in "Expected" status.
+    branches:
+      - main
+      - develop
+      - sit
+      - uat
+  push:
+    # Full baseline audit runs only when code lands in main (or via manual dispatch)
+    # to avoid slowing down intermediate develop/sit/uat promotions.
+    branches:
+      - main
+    paths:
+      - "force-app/**"
+      - "code-analyzer.yml"
+      - "pmd-rulesets/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read          # Required to check out repository code
+  security-events: write  # Required to upload SARIF results to GitHub Security tab
+  pull-requests: write    # Required to post and update the PR summary comment
+
+jobs:
+  analyze:
+    name: Static Code & Metadata Analysis
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Checkout full Git history so `git diff origin/<base>...HEAD` can accurately
+      #    identify all added/modified files across multi-commit Pull Requests.
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 2. Set up Java 17 (Temurin) because PMD 7 (used for Apex, Flow, sObject, and
+      #    FlexiPage rulesets in Code Analyzer v5) executes on the JVM.
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      # 3. Set up Node.js 20 to run @salesforce/cli and the ESLint/JS engines.
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # 4. Cache global npm packages (~/.npm-global) and sf plugins (~/.local/share/sf).
+      #    DECISION: Uses a dedicated key prefix (`sf-cli-analyzer-`) separate from
+      #    `pipeline.yml` because GitHub Actions caches are immutable; separate keys
+      #    prevent one workflow from overwriting the other's installed plugins.
+      - name: Cache Salesforce CLI & Code Analyzer Plugin
+        id: sf-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm-global
+            ~/.local/share/sf
+          key: sf-cli-analyzer-${{ runner.os }}-v1-${{ hashFiles('code-analyzer.yml') }}
+          restore-keys: |
+            sf-cli-analyzer-${{ runner.os }}-v1-
+
+      # 5. Configure npm to use the user-owned ~/.npm-global prefix (avoids sudo issues)
+      #    and install @salesforce/cli + Code Analyzer only on a cache miss.
+      - name: Install or Restore Salesforce CLI & Code Analyzer
+        run: |
+          mkdir -p ~/.npm-global
+          npm config set prefix '~/.npm-global'
+          echo "$HOME/.npm-global/bin" >> $GITHUB_PATH
+          export PATH="$HOME/.npm-global/bin:$PATH"
+
+          if ! command -v sf &> /dev/null; then
+            echo "Cache miss: Installing @salesforce/cli..."
+            npm install --global @salesforce/cli
+          fi
+
+          if ! sf plugins inspect @salesforce/plugin-code-analyzer &> /dev/null; then
+            echo "Installing @salesforce/plugin-code-analyzer..."
+            echo y | sf plugins install @salesforce/plugin-code-analyzer
+          fi
+
+          sf --version
+
+      # 6. PR Delta Merge Gate:
+      #    - `--diff-filter=ACMRT` selects Added, Copied, Modified, Renamed, Type-changed
+      #      files while excluding Deleted files (passing deleted paths causes CLI errors).
+      #    - `--severity-threshold 2` forces a non-zero exit code (blocking merge) if any
+      #      Critical (1) or High (2) violation is detected.
+      - name: Scan PR changed files (Merge Gate)
+        if: github.event_name == 'pull_request'
+        id: pr_scan
+        run: |
+          mapfile -t CHANGED_FILES < <(git diff --name-only --diff-filter=ACMRT "origin/${{ github.base_ref }}...HEAD" -- force-app/)
+
+          if [ ${#CHANGED_FILES[@]} -eq 0 ]; then
+            echo "No Salesforce metadata files changed in this PR. Skipping scan."
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "skipped=false" >> "$GITHUB_OUTPUT"
+          echo "Scanning ${#CHANGED_FILES[@]} changed file(s)..."
+          TARGETS=()
+          for file in "${CHANGED_FILES[@]}"; do
+            TARGETS+=(--target "$file")
+          done
+
+          # Root `code-analyzer.yml` is picked up automatically by `sf code-analyzer run`
+          sf code-analyzer run \
+            "${TARGETS[@]}" \
+            --severity-threshold 2 \
+            --output-file code-analyzer-results.json \
+            --output-file code-analyzer-results.sarif \
+            --output-file code-analyzer-report.html \
+            --view table
+
+      # 7. Post or Update Sticky PR Comment:
+      #    - `if: always()` ensures this runs even when Step 6 fails due to severe issues.
+      #    - Uses a hidden HTML marker (`<!-- salesforce-code-analyzer-summary -->`) to
+      #      edit the existing bot comment in place on new commits rather than spamming.
+      - name: Post PR Violation Summary Comment
+        if: always() && github.event_name == 'pull_request' && steps.pr_scan.outputs.skipped != 'true' && hashFiles('code-analyzer-results.json') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const report = JSON.parse(fs.readFileSync('code-analyzer-results.json', 'utf8'));
+            const violations = report.violations || [];
+
+            // Filter severe violations (1 = Critical, 2 = High) per KDD Priority Guide
+            const critical = violations.filter(v => v.severity === 1);
+            const high = violations.filter(v => v.severity === 2);
+            const nonBlockingCount = violations.filter(v => v.severity > 2).length;
+            const hasSevere = critical.length > 0 || high.length > 0;
+
+            const marker = '<!-- salesforce-code-analyzer-summary -->';
+            const header = hasSevere
+              ? '### 🛑 Salesforce Code Analyzer — Merge Blocked'
+              : '### ✅ Salesforce Code Analyzer — Passed';
+
+            const statusLine = hasSevere
+              ? `⚠️ **Severe violations detected.** Please resolve all **Critical** and **High** severity issues before merging this Pull Request.`
+              : `🎉 No **Critical** or **High** severity violations found in the changed files.`;
+
+            let body = `${marker}\n${header}\n\n${statusLine}\n\n`;
+            body += `| Severity | Status | Count |\n`;
+            body += `| :--- | :--- | :---: |\n`;
+            body += `| 🔴 **Critical** | ${critical.length > 0 ? '❌ Fix Required' : '✅ Clear'} | **${critical.length}** |\n`;
+            body += `| 🟠 **High** | ${high.length > 0 ? '❌ Fix Required' : '✅ Clear'} | **${high.length}** |\n`;
+
+            if (nonBlockingCount > 0) {
+              body += `\n> ℹ️ *${nonBlockingCount} non-blocking issue(s) (Moderate/Low/Info) were also noted in the full HTML report artifact.*\n`;
+            }
+
+            // Show up to 15 Critical/High violations inline for quick developer fixes
+            const severeList = [...critical, ...high];
+            if (severeList.length > 0) {
+              body += `\n#### 🚨 Blocking Violations Details\n`;
+              body += `| Level | Rule | File & Line | Message |\n`;
+              body += `| :--- | :--- | :--- | :--- |\n`;
+
+              severeList.slice(0, 15).forEach(v => {
+                const badge = v.severity === 1 ? '🔴 Critical' : '🟠 High';
+                const loc = v.locations && v.locations[0]
+                  ? `\`${v.locations[0].file}:${v.locations[0].startLine || 1}\``
+                  : 'N/A';
+                const cleanMsg = (v.message || '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
+                body += `| ${badge} | **${v.rule}** (${v.engine}) | ${loc} | ${cleanMsg} |\n`;
+              });
+
+              if (severeList.length > 15) {
+                body += `\n*...and ${severeList.length - 15} more severe violation(s). Download the **code-analyzer-html-report** artifact from this workflow run to view all findings.*\n`;
+              }
+            }
+
+            // Locate existing summary comment and update in place if present
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+      
+      # 8. Full Workspace Baseline Audit (runs on push to main or manual dispatch).
+      #    DECISION: Omit --severity-threshold here so legacy violations don't fail
+      #    post-merge builds while still producing a complete HTML/SARIF report.
+      - name: Scan full force-app directory (Baseline Audit)
+        if: github.event_name != 'pull_request'
+        run: |
+            sf code-analyzer run 
+              --target ./force-app 
+              --output-file code-analyzer-results.sarif 
+              --output-file code-analyzer-report.html
+      
+      # 9. Upload SARIF to GitHub Code Scanning for inline file annotations on PRs.
+      #    (Note: If using a private repo without GitHub Advanced Security, remove this step.)
+      - name: Upload SARIF results to GitHub Security
+        if: always() && hashFiles('code-analyzer-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: code-analyzer-results.sarif
+          category: salesforce-code-analyzer
+      
+      # 10. Attach the interactive HTML report as a downloadable artifact for 14 days.
+      - name: Upload HTML Report Artifact
+        if: always() && hashFiles('code-analyzer-report.html') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: code-analyzer-html-report
+          path: code-analyzer-report.html
+          retention-days: 14
