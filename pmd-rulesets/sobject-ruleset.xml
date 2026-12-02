@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ruleset name="Salesforce sObject Ruleset"
+         xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+
+    <description>
+        PMD 7 ruleset for custom object and field metadata (source format: .object-meta.xml and .field-meta.xml).
+        Version: 1.1
+        Decision register: Key_Design_Decisions.xlsx (every [KDD-nn] tag below has a row there).
+        Rule for editors: change a rule here and its row in the register in the same commit.
+
+        Priority guide (1 = most serious, 5 = least):
+          1-2 = fix before merge
+          3   = quality, fix when touching the file
+          4   = naming, enforce on new metadata first
+          5   = informational
+    </description>
+
+    <!-- NOTE: XML comments must not contain two consecutive hyphens. -->
+
+    <!-- PROJECT TUNING: this file is the all-purpose template. Copy it into each project and tune.
+         Greenfield: agree the underscore standard before the first object is created. Enforce field descriptions
+           and uppercase names at priority 3.
+         Brownfield: require descriptions on new and changed fields and backfill the rest in metadata-only
+           batches. Keep the uppercase rules informational. Never rename existing API names, because references
+           break in Apex, flows, reports and integrations.
+         Rule-level guidance: columns Greenfield and Brownfield in Key_Design_Decisions.xlsx (by KDD-nn). -->
+
+    <!-- [KDD-52] One ruleset file per metadata area: Apex, Flow, sObject, Misc. -->
+
+    <!-- [KDD-46] Scope and authoring conventions for every rule in this file:
+         - Only object and field metadata files are scanned (SFDX source format, not the older single-file .object format).
+         - Rules use the PMD 7 XPathRule class and no version property (XPath 3.1 is the default).
+         - Element text is read from text nodes with @Text (@Image is deprecated in PMD 7).
+         - Every rule has a description.
+         Validate each XPath in `pmd designer` (language XML) on a real file before relying on it.
+         Pending evidence: confirm the CustomObject and CustomField roots, text/@Text and pmd:fileName() on real files. -->
+    <include-pattern>.*\.object-meta\.xml</include-pattern>
+    <include-pattern>.*\.field-meta\.xml</include-pattern>
+
+    <!-- [KDD-50] Intentionally NOT included: NoUnderscoresInCustomFields and NoUnderscoresInCustomObjectNames
+         (from the sample). Setup builds API names from labels, so underscores are the default, and the sample
+         versions flagged __mdt, __e, __b and __x objects and namespaced fields. -->
+
+    <!-- [KDD-47] NoDescriptionInCustomFields. Sample fixed: it also flagged customised standard fields and accepted an empty description -->
+    <rule name="NoDescriptionInCustomFields" language="xml"
+          message="Custom fields need a description."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Flags custom fields (API name ending in __c) with a missing or empty description. Customised standard fields are ignored.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /CustomField[ends-with(fullName/text/@Text, '__c')][not(description/text[normalize-space(@Text) != ''])]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+    <!-- [KDD-48] CustomObjectNamesShouldStartWithUppercase -->
+    <rule name="CustomObjectNamesShouldStartWithUppercase" language="xml"
+          message="Custom object names should start with an uppercase letter."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Flags object files whose name starts with a lowercase letter.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /CustomObject[matches(pmd:fileName(), '^[a-z]')]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+    <!-- [KDD-49] CustomFieldNamesShouldStartWithUppercase. Namespaced fields such as ns__Field__c would be flagged, but managed package fields are not kept in the repo -->
+    <rule name="CustomFieldNamesShouldStartWithUppercase" language="xml"
+          message="Custom field names should start with an uppercase letter."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Flags fields whose name starts with a lowercase letter.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /CustomField/fullName/text[matches(@Text, '^[a-z]')]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+</ruleset>
