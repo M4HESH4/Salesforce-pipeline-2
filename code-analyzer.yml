@@ -1,0 +1,278 @@
+# ==============================================================================
+# Salesforce Code Analyzer v5 Configuration (code-analyzer.yml)
+# Decision Register: Key_Design_Decisions.xlsx ([KDD-01] through [KDD-52])
+#
+# Severity Guide (Mapped 1:1 to PMD Priorities 1-5):
+#   1 (Critical) & 2 (High) = Fix before merge (security, governor limits, banned patterns)
+#   3 (Moderate)            = Quality; fix when touching the file
+#   4 (Low)                 = Style & naming; enforce on new metadata/code first
+#   5 (Info)                = Informational
+# ==============================================================================
+
+# log_folder: ./logs   <-- Safe to omit; defaults to your OS temp directory
+
+
+# ------------------------------------------------------------------------------
+# 1. WORKSPACE IGNORES
+# ------------------------------------------------------------------------------
+ignores:
+  files:
+    - "**/node_modules/**"
+    - "**/.sfdx/**"
+    - "**/.sf/**"
+    - "**/lwc/**/__tests__/**"
+
+
+# ------------------------------------------------------------------------------
+# 2. ENGINES ([KDD-52] One PMD ruleset file per metadata area)
+# ------------------------------------------------------------------------------
+engines:
+  pmd:
+    # Load all 4 modular PMD 7 XML rulesets (Apex, Flow, sObject, Misc)
+    custom_rulesets:
+      - ./pmd-rulesets/apex-ruleset.xml
+      - ./pmd-rulesets/flow-ruleset.xml
+      - ./pmd-rulesets/sobject-ruleset.xml
+      - ./pmd-rulesets/misc-ruleset.xml
+
+  #eslint:
+    # Automatically uses your repo's ESLint config for LWC/Aura JavaScript
+    # auto_discover_eslint_config: true
+    # eslint_config_file: "eslint.config.js"
+
+
+# ------------------------------------------------------------------------------
+# 3. RULE OVERRIDES (Severities, Tags & Deduplication)
+# ------------------------------------------------------------------------------
+# IMPORTANT: Setting 'tags' on a rule REPLACES all its default tags.
+# - Include "Recommended" so the rule runs during standard scans (`sf code-analyzer run`).
+# - Omit "Recommended" to disable a built-in rule from standard scans.
+rules:
+  pmd:
+    # ==========================================================================
+    # A. APEX BUILT-IN RULE OVERRIDES (Matches apex-production-ruleset.xml Sec 8)
+    # ==========================================================================
+    # [KDD-25] Governor limit breach: SOQL/DML/callouts inside loops -> Priority 1
+    OperationWithLimitsInLoop:
+      severity: 1
+      tags: ["Recommended", "Performance", "BlockMerge", "KDD-25"]
+
+    # [KDD-26] User input concatenated into dynamic SOQL -> Priority 1
+    ApexSOQLInjection:
+      severity: 1
+      tags: ["Recommended", "Security", "BlockMerge", "KDD-26"]
+
+    # [KDD-27] SOQL/DML without CRUD/FLS checks -> Priority 2 (less noisy than 1 on legacy)
+    ApexCRUDViolation:
+      severity: 2
+      tags: ["Recommended", "Security", "BlockMerge", "KDD-27"]
+
+    # [KDD-07] Test assertion messages -> Priority 4 (Low)
+    ApexAssertionsShouldIncludeMessage:
+      severity: 4
+      tags: ["Recommended", "BestPractices", "KDD-07"]
+
+    # [KDD-21] One declaration per line -> Priority 4 (Low)
+    OneDeclarationPerLine:
+      severity: 4
+      tags: ["Recommended", "CodeStyle", "KDD-21"]
+
+    # [KDD-22] Fields at start of class -> Priority 4 (Low)
+    FieldDeclarationsShouldBeAtStart:
+      severity: 4
+      tags: ["Recommended", "CodeStyle", "KDD-22"]
+
+    # ==========================================================================
+    # B. APEX BUILT-IN EXCLUSIONS (Prevent Code Analyzer from re-enabling them)
+    # ==========================================================================
+    # [KDD-04] Replaced by DebugsShouldUseLoggingLevel
+    AvoidDebugStatements:
+      tags: ["Performance", "ExcludedByKDD"]
+
+    # [KDD-09] Duplicates CyclomaticComplexity
+    StdCyclomaticComplexity:
+      tags: ["Design", "ExcludedByKDD"]
+
+    # [KDD-10] Overlaps NcssCount
+    ExcessiveClassLength:
+      tags: ["Design", "ExcludedByKDD"]
+
+    # [KDD-11] Replaced by NcssCount
+    NcssConstructorCount:
+      tags: ["Design", "ExcludedByKDD"]
+    NcssMethodCount:
+      tags: ["Design", "ExcludedByKDD"]
+    NcssTypeCount:
+      tags: ["Design", "ExcludedByKDD"]
+
+    # [KDD-12] False positives on Flow/LWC/Invocable methods
+    UnusedMethod:
+      tags: ["Design", "ExcludedByKDD"]
+
+    # [KDD-24] High noise in existing orgs (uncomment "Recommended" to enforce ApexDoc)
+    ApexDoc:
+      tags: ["Documentation", "ExcludedByKDD"]
+
+    # ==========================================================================
+    # C. CUSTOM XPATH RULES (Explicitly tagged "Recommended" + Environment Tuning)
+    # ==========================================================================
+    # --- Apex Custom Rules ---
+    NoFutureMethods:
+      severity: 2
+      tags: ["Recommended", "Apex", "BlockMerge", "KDD-28"]
+
+    QueueableRequiresFinalizer:
+      severity: 3
+      tags: ["Recommended", "Apex", "KDD-29"]
+
+    # --- Flow Custom Rules (Quality & Safety) ---
+    FlowDescriptionRequired:
+      severity: 3
+      tags: ["Recommended", "Flow", "KDD-31"]
+    MissingFaultConnector:
+      severity: 2
+      tags: ["Recommended", "Flow", "BlockMerge", "KDD-32"]
+    MissingSubflowFaultConnector:
+      severity: 3
+      tags: ["Recommended", "Flow", "KDD-33"]
+    MissingActionFaultConnector:
+      severity: 3
+      tags: ["Recommended", "Flow", "KDD-34"]
+    AvoidDmlOrQueryInLoop:
+      severity: 2
+      tags: ["Recommended", "Flow", "BlockMerge", "KDD-35"]
+    AvoidHardcodedSalesforceIds:
+      severity: 1
+      tags: ["Recommended", "Flow", "BlockMerge", "KDD-36"]
+    AvoidSystemModeWithoutSharing:
+      severity: 2
+      tags: ["Recommended", "Flow", "BlockMerge", "KDD-37"]
+    AvoidUnfilteredGetRecords:
+      severity: 3
+      tags: ["Recommended", "Flow", "KDD-38"]
+    FlowTooManyElements:
+      severity: 3
+      tags: ["Recommended", "Flow", "KDD-39"]
+    FlowOutdatedApiVersion:
+      severity: 4
+      tags: ["Recommended", "Flow", "KDD-40"]
+    AvoidInactiveFlows:
+      severity: 4
+      tags: ["Recommended", "Flow", "KDD-41"]
+    RequireFlowAutolayout:
+      severity: 3
+      tags: ["Recommended", "Flow", "KDD-42"]
+
+    # --- Flow Custom Rules (API Naming Prefixes) ---
+    RequireScreenFlowPrefix:
+      severity: 3
+      tags: ["Recommended", "Flow", "Naming", "KDD-43"]
+    RequireRecordTriggeredFlowPrefix:
+      severity: 3
+      tags: ["Recommended", "Flow", "Naming", "KDD-43"]
+    RequireScheduledFlowPrefix:
+      severity: 3
+      tags: ["Recommended", "Flow", "Naming", "KDD-43"]
+    RequirePlatformEventFlowPrefix:
+      severity: 3
+      tags: ["Recommended", "Flow", "Naming", "KDD-43"]
+    RequireAutolaunchedFlowPrefix:
+      severity: 3
+      tags: ["Recommended", "Flow", "Naming", "KDD-43"]
+
+    # --- Flow Custom Rules (Element Naming Prefixes) ---
+    RequireGetRecordsPrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireCreateRecordsPrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireUpdateRecordsPrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireDeleteRecordsPrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireAssignmentPrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireDecisionPrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireLoopPrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireScreenElementPrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireActionPrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireSubflowElementPrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireTextTemplatePrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireCollectionFilterPrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireCollectionSortPrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireVariablePrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+    RequireCollectionVariablePrefix:
+      severity: 4
+      tags: ["Recommended", "Flow", "Naming", "KDD-44"]
+
+    # --- sObject & Field Metadata Rules ---
+    # PROJECT TUNING: In Greenfield orgs, raise CustomObject/Field naming rules to severity: 3
+    NoDescriptionInCustomFields:
+      severity: 3
+      tags: ["Recommended", "Metadata", "KDD-47"]
+    CustomObjectNamesShouldStartWithUppercase:
+      severity: 4
+      tags: ["Recommended", "Metadata", "Naming", "KDD-48"]
+    CustomFieldNamesShouldStartWithUppercase:
+      severity: 4
+      tags: ["Recommended", "Metadata", "Naming", "KDD-49"]
+
+    # --- Misc Metadata (FlexiPage) Rules ---
+    # PROJECT TUNING: Set severity: 5 (Info) for Brownfield orgs; raise to 3 for Greenfield
+    NoUnderscoresInRecordPages:
+      severity: 5
+      tags: ["Recommended", "Metadata", "Naming", "KDD-51"]
+
+  # ============================================================================
+  # D. BUILT-IN FLOW ENGINE DEDUPLICATION
+  # ============================================================================
+  # Disable overlapping built-in Salesforce Flow Scanner rules so your custom
+  # PMD Flow rules ([KDD-31] to [KDD-44]) don't produce duplicate findings.
+  flow:
+    DMLStatementInLoop:
+      tags: ["Flow", "DeduplicatedByPMD"]
+    SOQLQueryInLoop:
+      tags: ["Flow", "DeduplicatedByPMD"]
+    MissingFaultPath:
+      tags: ["Flow", "DeduplicatedByPMD"]
+    HardcodedId:
+      tags: ["Flow", "DeduplicatedByPMD"]
+    UnsafeRunningContext:
+      tags: ["Flow", "DeduplicatedByPMD"]
+    FlowDescription:
+      tags: ["Flow", "DeduplicatedByPMD"]
+    InactiveFlow:
+      tags: ["Flow", "DeduplicatedByPMD"]
+    AutoLayout:
+      tags: ["Flow", "DeduplicatedByPMD"]
+
+# ------------------------------------------------------------------------------
+# 4. SUPPRESSIONS (Targeted file/rule exceptions with audit justifications)
+# ------------------------------------------------------------------------------
+suppressions:
+  "force-app/main/default/classes/LegacySystemSyncBatch.cls":
+    - rule_selector: "pmd:ApexCRUDViolation"
+      reason: "[KDD-SUP-01] Runs intentionally in system mode for nightly integration sync."
+      max_suppressed_violations: 5
