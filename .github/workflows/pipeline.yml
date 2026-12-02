@@ -1,17 +1,17 @@
-# ================================================================
+# ==============================================================================
 # Salesforce Delta Deployment Pipeline
 #
 # FLOW:
-# 1. Developer creates PR  → Validation runs automatically
-# 2. Validation passes     → Reviewer approves PR manually  
-# 3. PR merged             → Actual deployment runs
+#   1. Developer creates PR  -> Delta validation runs against target sandbox
+#   2. Validation passes     -> Reviewer approves PR manually
+#   3. PR merged             -> Delta deployment + destructive changes run
 #
-# BRANCH → ORG MAPPING:
-# develop → DEV Sandbox    (NoTestRun)
-# sit     → SIT Sandbox    (RunLocalTests)
-# uat     → UAT Sandbox    (RunLocalTests)
-# main    → PRODUCTION     (RunAllTestsInOrg)
-# ================================================================
+# BRANCH -> ORG MAPPING:
+#   develop -> DEV Sandbox    (NoTestRun on deploy; RunLocalTests on PR validate)
+#   sit     -> SIT Sandbox    (RunLocalTests)
+#   uat     -> UAT Sandbox    (RunLocalTests)
+#   main    -> PRODUCTION     (RunAllTestsInOrg)
+# ==============================================================================
 
 name: Salesforce Delta Pipeline
 
@@ -22,32 +22,72 @@ on:
       - sit
       - uat
       - main
+    # Only deploy to org when Salesforce metadata under force-app/ actually changed
+    paths:
+      - "force-app/**"
   pull_request:
     branches:
       - develop
       - sit
       - uat
       - main
+    # DECISION: Omit `paths:` on pull_request so required branch protection status
+    # checks never hang when a PR modifies only non-metadata files (e.g., docs).
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
 
     steps:
-
+      # 1. Checkout full Git history so `sfdx-git-delta` can compare commit SHAs
+      #    across multi-commit PRs and merge commits.
       - name: Checkout Full Git History
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Install Salesforce CLI
+      # 2. Set up Node.js 20 to run @salesforce/cli and sfdx-git-delta.
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # 3. Cache global npm (@salesforce/cli) and sf plugins (sfdx-git-delta).
+      #    DECISION: Uses `sf-cli-sgd-` prefix so it never collides with the
+      #    `sf-cli-analyzer-` cache used by `code-analyzer.yml`.
+      - name: Cache Salesforce CLI & SGD Plugin
+        id: sf-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm-global
+            ~/.local/share/sf
+          key: sf-cli-sgd-${{ runner.os }}-v1
+          restore-keys: |
+            sf-cli-sgd-${{ runner.os }}-v1
+
+      # 4. Restore cached Salesforce CLI & sfdx-git-delta plugin, or install on cache miss.
+      - name: Install or Restore Salesforce CLI & sfdx-git-delta
         run: |
-          npm install --global @salesforce/cli
+          mkdir -p ~/.npm-global
+          npm config set prefix '~/.npm-global'
+          echo "$HOME/.npm-global/bin" >> $GITHUB_PATH
+          export PATH="$HOME/.npm-global/bin:$PATH"
+
+          if ! command -v sf &> /dev/null; then
+            echo "Cache miss: Installing @salesforce/cli..."
+            npm install --global @salesforce/cli
+          fi
+
+          if ! sf plugins inspect sfdx-git-delta &> /dev/null; then
+            echo "Installing sfdx-git-delta..."
+            echo y | sf plugins install sfdx-git-delta
+          fi
+
           sf --version
 
-      - name: Install sfdx-git-delta
-        run: echo y | sf plugins install sfdx-git-delta
-
+      # 5. Map the target branch (`github.base_ref` on PRs, `github.ref_name` on pushes)
+      #    to the corresponding Salesforce Org Auth URL secret and Apex test level.
       - name: Set Environment Variables by Branch
         run: |
           if [ "${{ github.ref_name }}" == "develop" ] || \
@@ -75,6 +115,8 @@ jobs:
             echo "ENV_NAME=PROD" >> $GITHUB_ENV
           fi
 
+      # 6. Authenticate to the target Salesforce org via SFDX Auth URL stdin
+      #    (avoids writing sensitive credentials to disk).
       - name: Authenticate to Salesforce (${{ env.ENV_NAME }})
         run: |
           echo "${{ env.AUTH_URL }}" | sf org login sfdx-url \
@@ -82,18 +124,38 @@ jobs:
             --set-default \
             --sfdx-url-stdin
 
+      # 7. Generate Delta Package Manifest:
+      #    - On Pull Requests: compares `origin/<base_ref>` to `HEAD` so ALL commits
+      #      in a multi-commit PR are included (fixing single-commit HEAD~1 gaps).
+      #    - On Push/Merge: uses `github.event.before` (falling back to `HEAD~1` on
+      #      brand-new branches) so every commit in the merged push is deployed.
       - name: Generate Delta Package
         run: |
           mkdir -p delta
+
+          if [ "${{ github.event_name }}" == "pull_request" ]; then
+            FROM_SHA="origin/${{ github.base_ref }}"
+          else
+            FROM_SHA="${{ github.event.before }}"
+            if [ -z "$FROM_SHA" ] || [ "$FROM_SHA" == "0000000000000000000000000000000000000000" ]; then
+              FROM_SHA="HEAD~1"
+            fi
+          fi
+
+          echo "Generating delta from $FROM_SHA to HEAD..."
           sf sgd source delta \
             --to HEAD \
-            --from HEAD~1 \
+            --from "$FROM_SHA" \
             --output-dir delta \
             --source-dir force-app \
             --generate-delta
+
           echo "====== Delta Components for ${{ env.ENV_NAME }} ======"
           cat delta/package/package.xml
 
+      # 8. PR Validation (Check-Only Deploy):
+      #    DECISION: Upgrades `NoTestRun` to `RunLocalTests` on DEV PRs so Apex
+      #    changes are verified by unit tests before merging into `develop`.
       - name: Validate Delta (${{ env.ENV_NAME }})
         if: github.event_name == 'pull_request'
         run: |
@@ -111,6 +173,7 @@ jobs:
             echo "No Salesforce metadata changes found. Skipping validation."
           fi
 
+      # 9. Actual Deployment on Merge/Push to target environment branch.
       - name: Deploy Delta to ${{ env.ENV_NAME }}
         if: github.event_name == 'push'
         run: |
@@ -124,6 +187,7 @@ jobs:
             echo "No Salesforce metadata changes found. Skipping deployment."
           fi
 
+      # 10. Deploy Destructive Changes (deleted metadata files) after main deployment.
       - name: Deploy Destructive Changes
         if: github.event_name == 'push'
         run: |

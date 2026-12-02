@@ -1,0 +1,531 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ruleset name="Salesforce Flow Ruleset"
+         xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+
+    <description>
+        PMD 7 ruleset for Salesforce Flows (.flow-meta.xml).
+        Version: 1.0
+        Decision register: Key_Design_Decisions.xlsx (every [KDD-nn] tag below has a row there).
+        Rule for editors: change a rule here and its row in the register in the same commit.
+
+        Priority guide (1 = most serious, 5 = least):
+          1-2 = fix before merge (security, runtime errors, governor limits)
+          3   = quality, fix when touching the flow
+          4   = naming and housekeeping, enforce on new flows first
+    </description>
+
+    <!-- NOTE: XML comments must not contain two consecutive hyphens. -->
+
+    <!-- [KDD-30] Scope and authoring conventions for every rule in this file:
+         - Only Flow metadata files are scanned.
+         - Rules use the PMD 7 XPathRule class and no version property (XPath 3.1 is the default).
+         - Element text is read from text nodes with @Text (@Image is deprecated in PMD 7).
+         - Every rule has a description.
+         Validate each XPath in `pmd designer` (language XML) on a real flow before relying on it.
+         Pending evidence: confirm that /Flow matches the namespaced root of a real flow file. -->
+    <include-pattern>.*\.flow-meta\.xml</include-pattern>
+
+    <!-- =================================================================== -->
+    <!-- 1. QUALITY AND SAFETY                                              -->
+    <!-- =================================================================== -->
+    <!-- [KDD-31] FlowDescriptionRequired -->
+    <rule name="FlowDescriptionRequired" language="xml"
+          message="Flows must have a description explaining their business purpose."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Requires a non-empty description element at the root of the Flow.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow[not(description/text[normalize-space(@Text) != ''])]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-32] MissingFaultConnector -->
+    <rule name="MissingFaultConnector" language="xml"
+          message="Data elements (Create, Update, Delete, Get Records) must have a fault connector."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Flags recordCreates, recordUpdates, recordDeletes and recordLookups without a faultConnector.</description>
+        <priority>2</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/(recordCreates | recordUpdates | recordDeletes | recordLookups)[not(faultConnector)]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-33] MissingSubflowFaultConnector -->
+    <rule name="MissingSubflowFaultConnector" language="xml"
+          message="Subflow elements should have a fault connector to catch errors from child flows."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Flags subflows elements without a faultConnector.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/subflows[not(faultConnector)]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-34] MissingActionFaultConnector. Pending evidence: confirm on fixtures that every action type can have a fault path. -->
+    <rule name="MissingActionFaultConnector" language="xml"
+          message="Action elements (Apex, email and other actions) should have a fault connector."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Flags actionCalls elements without a faultConnector.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/actionCalls[not(faultConnector)]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-35] AvoidDmlOrQueryInLoop. Heuristic with false negatives (paths longer than 3 steps). Do not treat a clean result as proof. -->
+    <rule name="AvoidDmlOrQueryInLoop" language="xml"
+          message="Avoid DML or Get Records inside a Loop. Collect records in an Assignment and run bulk DML outside the loop."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Best effort: follows connectors up to 3 steps after a loop's nextValueConnector, including decision branches. Misses longer paths.</description>
+        <priority>2</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    let $first := /Flow/loops/nextValueConnector/targetReference/text/@Text,
+                    $hop1  := /Flow/*[name/text/@Text = $first]/(connector | defaultConnector | rules/connector)/targetReference/text/@Text,
+                    $hop2  := /Flow/*[name/text/@Text = $hop1]/(connector | defaultConnector | rules/connector)/targetReference/text/@Text
+                    return /Flow/(recordCreates | recordUpdates | recordDeletes | recordLookups)[name/text/@Text = ($first, $hop1, $hop2)]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-36] AvoidHardcodedSalesforceIds. Regex tightened from the original: the digit and uppercase checks cut false positives on long lowercase strings starting with a. IDs inside formula expressions are not checked. -->
+    <rule name="AvoidHardcodedSalesforceIds" language="xml"
+          message="Avoid hardcoding 15 or 18 character Salesforce record IDs. Use Get Records, Custom Labels or Custom Metadata."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Detects stringValue text that looks like a Salesforce ID: 15 or 18 alphanumerics, at least one digit and one uppercase letter, and a known key prefix.</description>
+        <priority>1</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //stringValue/text[matches(normalize-space(@Text), '^[a-zA-Z0-9]{15}([a-zA-Z0-9]{3})?$')]
+                    [matches(normalize-space(@Text), '[0-9]')]
+                    [matches(normalize-space(@Text), '[A-Z]')]
+                    [matches(normalize-space(@Text), '^(001|003|005|006|00D|00E|00G|00N|00Q|00T|00U|00e|012|01I|01p|01t|02i|04t|068|069|0D5|500|701|800|801|a[0-9a-zA-Z]{2})')]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-37] AvoidSystemModeWithoutSharing -->
+    <rule name="AvoidSystemModeWithoutSharing" language="xml"
+          message="Flow runs in SystemModeWithoutSharing, bypassing object and field permissions and record sharing."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Flags Flows set to run in SystemModeWithoutSharing so they receive a security review.</description>
+        <priority>2</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow[runInMode/text[@Text = 'SystemModeWithoutSharing']]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-38] AvoidUnfilteredGetRecords -->
+    <rule name="AvoidUnfilteredGetRecords" language="xml"
+          message="Get Records element has no filter criteria. Add filters to avoid querying unnecessary records."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Flags recordLookups elements with no filters child.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/recordLookups[not(filters)]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-39] FlowTooManyElements. The number 50 is also written in the message above; change both together. -->
+    <rule name="FlowTooManyElements" language="xml"
+          message="Flow contains more than 50 elements. Consider splitting logic into reusable Subflows."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Flags Flows with more than 50 logic, data and screen elements.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow[count(actionCalls | assignments | collectionProcessors | decisions | loops | recordCreates | recordDeletes | recordLookups | recordUpdates | recordRollbacks | screens | subflows | transforms | waits) > 50]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-40] FlowOutdatedApiVersion. The 60.0 floor is also written in the message above; change both together. -->
+    <rule name="FlowOutdatedApiVersion" language="xml"
+          message="Flow API version is below 60.0. Upgrade to the current Flow runtime."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Ensures Flows use an API version of 60.0 or higher. Review the floor at each Salesforce release.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow[number(apiVersion/text/@Text) < 60.0]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-41] AvoidInactiveFlows -->
+    <rule name="AvoidInactiveFlows" language="xml"
+          message="Flow status is not Active. Clean up obsolete Draft or Obsolete flows, or activate if ready."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Flags Flows whose status is Draft, Obsolete or InvalidDraft. Not suitable as a merge gate because drafts are normal on feature branches.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow[status/text[@Text != 'Active']]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-42] RequireFlowAutolayout. Taken from the second sample. Flows with no CanvasMode value are not flagged. -->
+    <rule name="RequireFlowAutolayout" language="xml"
+          message="Flows must use Auto-Layout."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Flags Flows whose CanvasMode is not AUTO_LAYOUT_CANVAS.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/processMetadataValues[name/text[@Text = 'CanvasMode']][not(value/stringValue/text[@Text = 'AUTO_LAYOUT_CANVAS'])]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- =================================================================== -->
+    <!-- 2. FLOW API NAME PREFIXES (by flow type)                           -->
+    <!-- =================================================================== -->
+    <!-- [KDD-45] Flow label rules are intentionally not included (original EnforceFlowNamingConvention and the sample's
+         PrefixSubflowLabel). The label is free text for humans; the API name (file name) carries the convention. -->
+
+    <!-- [KDD-43] RequireScreenFlowPrefix -->
+    <rule name="RequireScreenFlowPrefix" language="xml"
+          message="Screen flow API name must start with Screen_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Screen flows (processType Flow) must have a file name starting with Screen_.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow[processType/text[@Text = 'Flow']][not(starts-with(pmd:fileName(), 'Screen_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-43] RequireRecordTriggeredFlowPrefix -->
+    <rule name="RequireRecordTriggeredFlowPrefix" language="xml"
+          message="Record-triggered flow API name must start with RT_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Record-triggered flows (before save, after save, before delete) must have a file name starting with RT_.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow[start/triggerType/text[@Text = ('RecordBeforeSave', 'RecordAfterSave', 'RecordBeforeDelete')]][not(starts-with(pmd:fileName(), 'RT_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-43] RequireScheduledFlowPrefix -->
+    <rule name="RequireScheduledFlowPrefix" language="xml"
+          message="Scheduled flow API name must start with Sched_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Schedule-triggered flows must have a file name starting with Sched_.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow[start/triggerType/text[@Text = 'Scheduled']][not(starts-with(pmd:fileName(), 'Sched_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-43] RequirePlatformEventFlowPrefix -->
+    <rule name="RequirePlatformEventFlowPrefix" language="xml"
+          message="Platform-event flow API name must start with PE_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Platform-event-triggered flows must have a file name starting with PE_.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow[start/triggerType/text[@Text = 'PlatformEvent']][not(starts-with(pmd:fileName(), 'PE_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-43] RequireAutolaunchedFlowPrefix. Record-triggered, scheduled and platform-event flows are also AutoLaunchedFlow, so the no-trigger check is needed. -->
+    <rule name="RequireAutolaunchedFlowPrefix" language="xml"
+          message="Autolaunched flow API name must start with Auto_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Autolaunched flows with no trigger (subflows and flows called from Apex or REST) must have a file name starting with Auto_.</description>
+        <priority>3</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow[processType/text[@Text = 'AutoLaunchedFlow']][not(start/triggerType)][not(starts-with(pmd:fileName(), 'Auto_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- =================================================================== -->
+    <!-- 3. ELEMENT NAME PREFIXES (new flows first, priority 4)             -->
+    <!-- =================================================================== -->
+    <!-- [KDD-44] Prefix style is used because Flow Builder builds API names from labels, so a label such as
+         Get Open Opportunities gives Get_Open_Opportunities with no manual edit. -->
+
+    <!-- [KDD-44] RequireGetRecordsPrefix -->
+    <rule name="RequireGetRecordsPrefix" language="xml"
+          message="Get Records API name must start with Get_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Get Records elements must have an API name starting with Get_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/recordLookups/name/text[not(starts-with(@Text, 'Get_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireCreateRecordsPrefix -->
+    <rule name="RequireCreateRecordsPrefix" language="xml"
+          message="Create Records API name must start with Create_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Create Records elements must have an API name starting with Create_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/recordCreates/name/text[not(starts-with(@Text, 'Create_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireUpdateRecordsPrefix -->
+    <rule name="RequireUpdateRecordsPrefix" language="xml"
+          message="Update Records API name must start with Update_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Update Records elements must have an API name starting with Update_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/recordUpdates/name/text[not(starts-with(@Text, 'Update_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireDeleteRecordsPrefix -->
+    <rule name="RequireDeleteRecordsPrefix" language="xml"
+          message="Delete Records API name must start with Delete_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Delete Records elements must have an API name starting with Delete_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/recordDeletes/name/text[not(starts-with(@Text, 'Delete_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireAssignmentPrefix -->
+    <rule name="RequireAssignmentPrefix" language="xml"
+          message="Assignment API name must start with Assign_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Assignment elements must have an API name starting with Assign_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/assignments/name/text[not(starts-with(@Text, 'Assign_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireDecisionPrefix -->
+    <rule name="RequireDecisionPrefix" language="xml"
+          message="Decision API name must start with Decision_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Decision elements must have an API name starting with Decision_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/decisions/name/text[not(starts-with(@Text, 'Decision_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireLoopPrefix -->
+    <rule name="RequireLoopPrefix" language="xml"
+          message="Loop API name must start with Loop_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Loop elements must have an API name starting with Loop_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/loops/name/text[not(starts-with(@Text, 'Loop_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireScreenElementPrefix -->
+    <rule name="RequireScreenElementPrefix" language="xml"
+          message="Screen API name must start with Screen_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Screen elements must have an API name starting with Screen_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/screens/name/text[not(starts-with(@Text, 'Screen_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireActionPrefix -->
+    <rule name="RequireActionPrefix" language="xml"
+          message="Action API name must start with Action_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Action elements must have an API name starting with Action_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/actionCalls/name/text[not(starts-with(@Text, 'Action_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireSubflowElementPrefix -->
+    <rule name="RequireSubflowElementPrefix" language="xml"
+          message="Subflow API name must start with Subflow_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Subflow elements must have an API name starting with Subflow_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/subflows/name/text[not(starts-with(@Text, 'Subflow_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireTextTemplatePrefix -->
+    <rule name="RequireTextTemplatePrefix" language="xml"
+          message="Text Template API name must start with Template_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Text Template elements must have an API name starting with Template_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/textTemplates/name/text[not(starts-with(@Text, 'Template_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireCollectionFilterPrefix -->
+    <rule name="RequireCollectionFilterPrefix" language="xml"
+          message="Filter Collection API name must start with Filter_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Filter Collection elements must have an API name starting with Filter_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/collectionProcessors[collectionProcessorType/text[@Text = 'FilterCollectionProcessor']]/name/text[not(starts-with(@Text, 'Filter_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireCollectionSortPrefix -->
+    <rule name="RequireCollectionSortPrefix" language="xml"
+          message="Sort Collection API name must start with Sort_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Sort Collection elements must have an API name starting with Sort_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/collectionProcessors[collectionProcessorType/text[@Text = 'SortCollectionProcessor']]/name/text[not(starts-with(@Text, 'Sort_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireVariablePrefix -->
+    <rule name="RequireVariablePrefix" language="xml"
+          message="Single-value and record variable names must start with var_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Variables that are not collections must start with var_. The special variable recordId is exempt.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/variables[not(isCollection/text[@Text = 'true'])]/name/text[not(starts-with(@Text, 'var_') or @Text = 'recordId')]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- [KDD-44] RequireCollectionVariablePrefix -->
+    <rule name="RequireCollectionVariablePrefix" language="xml"
+          message="Collection variable names must start with col_."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Collection variables must start with col_.</description>
+        <priority>4</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /Flow/variables[isCollection/text[@Text = 'true']]/name/text[not(starts-with(@Text, 'col_'))]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+</ruleset>

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ruleset name="Salesforce Misc Metadata Ruleset"
+         xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+
+    <description>
+        PMD 7 ruleset for miscellaneous metadata (currently Lightning record pages, .flexipage-meta.xml).
+        Version: 1.1
+        Decision register: Key_Design_Decisions.xlsx (every [KDD-nn] tag below has a row there).
+        Rule for editors: change a rule here and its row in the register in the same commit.
+
+        Priority guide (1 = most serious, 5 = least):
+          1-2 = fix before merge
+          3   = quality, fix when touching the file
+          4   = naming, enforce on new metadata first
+          5   = informational
+    </description>
+
+    <!-- NOTE: XML comments must not contain two consecutive hyphens. -->
+
+    <!-- PROJECT TUNING: this file is the all-purpose template. Copy it into each project and tune.
+         Greenfield: raise NoUnderscoresInRecordPages to priority 3 so clone names are controlled from the start.
+         Brownfield: keep it at priority 5 and list existing pages in exclude-pattern to enforce on new pages only.
+         Rule-level guidance: columns Greenfield and Brownfield in Key_Design_Decisions.xlsx (by KDD-nn). -->
+
+    <!-- [KDD-52] One ruleset file per metadata area: Apex, Flow, sObject, Misc. -->
+
+    <!-- [KDD-46] Same authoring conventions as the sObject ruleset: PMD 7 XPathRule class, no version property,
+         text read with text/@Text, every rule has a description. Validate in `pmd designer` before relying on a rule. -->
+    <include-pattern>.*\.flexipage-meta\.xml</include-pattern>
+
+    <!-- [KDD-51] Record page underscore rule: the right setting depends on the org.
+         Greenfield org: keep the rule and raise the priority to 3, so clone names are controlled from the start.
+         Established org: keep it informational (priority 5) and do not gate on it.
+         Template default: priority 5, so the file is safe for any project.
+         Renaming an active FlexiPage means updating object action overrides, app and profile assignments, and
+         deleting the old page, so legacy pages are not renamed just to satisfy this rule.
+         To enforce it on NEW pages only, list the existing pages below so they are skipped:
+    <exclude-pattern>.*[/\\](Account_Record_Page|Case_Record_Page)\.flexipage-meta\.xml</exclude-pattern>
+    -->
+
+    <!-- [KDD-51] NoUnderscoresInRecordPages. Sample fixed for PMD 7. Expect most pages to be flagged because App Builder builds names from labels -->
+    <rule name="NoUnderscoresInRecordPages" language="xml"
+          message="Record page names should not contain underscores."
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+        <description>Flags Lightning record pages whose file name contains an underscore. Informational in an established org; raise to priority 3 in a greenfield org.</description>
+        <priority>5</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    /FlexiPage/type/text[@Text = 'RecordPage'][contains(pmd:fileName(), '_')]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+</ruleset>
